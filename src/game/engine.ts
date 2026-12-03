@@ -30,7 +30,7 @@ export function createGame(name:string,cosmetic:number,botCount=5):Game {
  const local:Player={id:'you',name:name.trim().slice(0,14)||'ROOKIE',color:COLORS[cosmetic%COLORS.length],x:450,y:285,role:'CREWMATE',alive:true,isBot:false,tasksDone:0};
  const bots=Array.from({length:botCount},(_,i)=>({id:'bot'+i,name:['NOVA','PIXEL','MISO','KODA','LUMA','ORBIT','ECHO'][i%7],color:COLORS[(i+1)%COLORS.length],x:450+Math.cos(i*1.1)*110,y:285+Math.sin(i*1.1)*90,role:'CREWMATE' as Role,alive:true,isBot:true,tasksDone:0}));
  const players=[local,...bots]; players[Math.floor(Math.random()*players.length)].role='IMPOSTOR';
- return {phase:'playing',players,tasks:TASKS.map(t=>({...t})),localId:'you',seconds:0,votes:{},meetingReason:'',result:'',completed:0,total:TASKS.length*players.filter(p=>p.role==='CREWMATE').length};
+ return {phase:'playing',players,tasks:TASKS.map(t=>({...t})),localId:'you',seconds:0,votes:{},meetingReason:'',result:'',completed:0,total:TASKS.length};
 }
 export function movePlayer(g:Game,dx:number,dy:number,dt:number):Game {
  const p=g.players.find(x=>x.id===g.localId); if(!p||!p.alive||g.phase!=='playing')return g;
