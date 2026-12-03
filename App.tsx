@@ -37,7 +37,7 @@ export default function App() {
   const channelRef = useRef<RealtimeChannel|null>(null);
   const remoteRef = useRef<Record<string,Player>>({});
   const keys = useRef({up:false,down:false,left:false,right:false,fire:false});
-  const game = useRef({x:0,y:0,hp:100,score:0,kills:0,lastShot:0,lastSync:0,lastDash:0,bullets:[] as Bullet[],nextBullet:0});
+  const game = useRef({x:0,y:0,hp:100,score:0,kills:0,lastShot:0,lastSync:0,lastDash:0,lastHit:0,bullets:[] as Bullet[],nextBullet:0});
   const bounds = useMemo(()=>({w:arenaW,h:arenaH}),[arenaW,arenaH]);
 
   const loadBoard = useCallback(async () => {
@@ -73,22 +73,26 @@ export default function App() {
     const clean = roomCode.replace(/[^0-9A-Z]/gi,'').toUpperCase().slice(0,6);
     if (clean.length !== 6) { setError('ROOM CODE MUST BE 6 CHARACTERS'); setConnecting(false); return; }
     if (channelRef.current) await supabase.removeChannel(channelRef.current);
-    game.current = {x:arenaW/2,y:arenaH/2,hp:100,score:0,kills:0,lastShot:0,lastSync:0,lastDash:0,bullets:[],nextBullet:0};
+    game.current = {x:arenaW*(0.25+Math.random()*0.5),y:arenaH*(0.25+Math.random()*0.5),hp:100,score:0,kills:0,lastShot:0,lastSync:0,lastDash:0,lastHit:0,bullets:[],nextBullet:0};
     remoteRef.current = {};
     const channel = supabase.channel('vanta-arena-'+clean,{config:{broadcast:{self:false},presence:{key:id}}});
     channel
       .on('broadcast',{event:'state'},({payload})=>{
         if (!payload || payload.id === id) return;
-        const p:Player = {id:String(payload.id),name:String(payload.name||'PILOT').slice(0,16),x:Number(payload.x)||0,y:Number(payload.y)||0,hp:clamp(Number(payload.hp)||0,0,100),score:Number(payload.score)||0,color:String(payload.color||COLORS[0])};
+        const p:Player = {id:String(payload.id),name:String(payload.name||'PILOT').slice(0,16),x:clamp(Number(payload.x)||0,0,1)*arenaW,y:clamp(Number(payload.y)||0,0,1)*arenaH,hp:clamp(Number(payload.hp)||0,0,100),score:Number(payload.score)||0,color:String(payload.color||COLORS[0])};
         remoteRef.current[p.id]=p;
       })
       .on('broadcast',{event:'hit'},({payload})=>{
         if (payload?.target !== id) return;
-        const g=game.current; g.hp=Math.max(0,g.hp-22); setHp(g.hp);
-        if(g.hp<=0){ g.hp=100;g.x=arenaW/2;g.y=arenaH/2; setHp(100); }
+        const g=game.current; const hitAt=Date.now();
+        if(hitAt-g.lastHit>450){g.lastHit=hitAt;g.hp=Math.max(0,g.hp-22);setHp(g.hp);
+          if(g.hp<=0){g.hp=100;g.x=arenaW*(0.25+Math.random()*0.5);g.y=arenaH*(0.25+Math.random()*0.5);setHp(100);}}
+
       })
       .on('presence',{event:'sync'},()=>{
         const state=channel.presenceState();
+        const onlineIds=new Set(Object.values(state).flatMap((items:any)=>items.map((entry:any)=>String(entry.id))));
+        Object.keys(remoteRef.current).forEach(rid=>{if(!onlineIds.has(rid)) delete remoteRef.current[rid];});
         setPlayerCount(Object.keys(state).length);
       })
       .subscribe(async status=>{
@@ -109,6 +113,7 @@ export default function App() {
     if(!playing || !channelRef.current) return;
     let raf=0;
     let last=0;
+    let lastRender=0;
     const tick=(now:number)=>{
       const dt=Math.min(34,now-(last||now)); last=now;
       const g=game.current;
@@ -130,7 +135,7 @@ export default function App() {
       for(const b of g.bullets){
         for(const p of Object.values(remoteRef.current)){
           if(Math.hypot(p.x-b.x,p.y-b.y)<19){
-            g.score+=10;g.kills+=1;setScore(g.score);setKills(g.kills);
+            g.score+=10;setScore(g.score);if(p.hp<=22){g.kills+=1;setKills(g.kills);}
             channelRef.current?.send({type:'broadcast',event:'hit',payload:{target:p.id,from:id}});
             b.life=0;break;
           }
@@ -138,12 +143,11 @@ export default function App() {
       }
       if(now-g.lastSync>85){
         g.lastSync=now;
-        channelRef.current?.send({type:'broadcast',event:'state',payload:{id,name:name.trim().slice(0,16)||'ROOKIE',x:g.x,y:g.y,hp:g.hp,score:g.score,color:COLORS[parseInt(id.slice(0,2),36)%COLORS.length]}});
+        channelRef.current?.send({type:'broadcast',event:'state',payload:{id,name:name.trim().slice(0,16)||'ROOKIE',x:g.x/bounds.w,y:g.y/bounds.h,hp:g.hp,score:g.score,color:COLORS[parseInt(id.slice(0,2),36)%COLORS.length]}});
         const state=channelRef.current?.presenceState()||{};
         setPlayerCount(Math.max(1,Object.keys(state).length));
       }
-      setPlayers(Object.values(remoteRef.current));
-      setFrame(v=>v+1);
+      if(now-lastRender>33){lastRender=now;setPlayers(Object.values(remoteRef.current));setFrame(v=>v+1);}
       raf=requestAnimationFrame(tick);
     };
     raf=requestAnimationFrame(tick);
