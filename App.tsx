@@ -1,247 +1,70 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator, Keyboard, Pressable, StatusBar, StyleSheet, Text, TextInput,
-  View, useWindowDimensions
-} from 'react-native';
+import React, {useEffect,useRef,useState} from 'react';
+import {ActivityIndicator,Pressable,StatusBar,StyleSheet,Text,TextInput,View,useWindowDimensions,ScrollView} from 'react-native';
+import {LinearGradient} from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
-import { LinearGradient } from 'expo-linear-gradient';
-import type { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase } from './src/lib/supabase';
+import {COLORS,MAP_H,MAP_W,ROOMS,Game,createGame,movePlayer,simulateBots,nearestTask,doTask,reportBody,castVote} from './src/game/engine';
 
-const C = { bg:'#070A12', panel:'#101725', panel2:'#151F30', line:'#26364C', cyan:'#53E6FF', violet:'#9B7BFF', pink:'#FF5DAB', white:'#F3F7FF', muted:'#8292A9', green:'#63E6B2', red:'#FF647C' };
-const COLORS = ['#53E6FF','#FF5DAB','#A58BFF','#75E6A5','#FFC66D','#7CA8FF','#FF8C69','#D5F36B'];
-const clamp = (n:number,min:number,max:number) => Math.max(min,Math.min(max,n));
-type Player = { id:string; name:string; x:number; y:number; hp:number; score:number; color:string; };
-type Bullet = { id:number; x:number; y:number; vx:number; vy:number; life:number; };
-const makeId = () => Math.random().toString(36).slice(2,10).toUpperCase();
-
-export default function App() {
-  const { width, height } = useWindowDimensions();
-  const arenaW = Math.max(260, width - 28);
-  const arenaH = Math.max(170, height - 190);
-  const id = useRef(makeId()).current;
-  const [name,setName] = useState('ROOKIE');
-  const [code,setCode] = useState('');
-  const [room,setRoom] = useState('');
-  const [playing,setPlaying] = useState(false);
-  const [connecting,setConnecting] = useState(false);
-  const [error,setError] = useState('');
-  const [players,setPlayers] = useState<Player[]>([]);
-  const [playerCount,setPlayerCount] = useState(1);
-  const [hp,setHp] = useState(100);
-  const [score,setScore] = useState(0);
-  const [kills,setKills] = useState(0);
-  const [dashReady,setDashReady] = useState(true);
-  const [leaderboard,setLeaderboard] = useState<any[]>([]);
-  const [frame,setFrame] = useState(0);
-  const channelRef = useRef<RealtimeChannel|null>(null);
-  const remoteRef = useRef<Record<string,Player>>({});
-  const keys = useRef({up:false,down:false,left:false,right:false,fire:false});
-  const game = useRef({x:0,y:0,hp:100,score:0,kills:0,lastShot:0,lastSync:0,lastDash:0,lastHit:0,bullets:[] as Bullet[],nextBullet:0});
-  const bounds = useMemo(()=>({w:arenaW,h:arenaH}),[arenaW,arenaH]);
-
-  const loadBoard = useCallback(async () => {
-    const { data } = await supabase.from('vanta_leaderboard').select('callsign,score,kills,wins,updated_at').order('score',{ascending:false}).limit(8);
-    if (data) setLeaderboard(data);
-  },[]);
-  useEffect(()=>{ loadBoard(); },[loadBoard]);
-
-  const leave = useCallback(async () => {
-    setPlaying(false);
-    const g = game.current;
-    if (room && (g.score > 0 || g.kills > 0)) {
-      await supabase.from('vanta_leaderboard').insert({callsign:name.slice(0,16),score:g.score,kills:g.kills,wins:0});
-      loadBoard();
-    }
-    if (channelRef.current) {
-      await supabase.removeChannel(channelRef.current);
-      channelRef.current = null;
-    }
-    remoteRef.current = {};
-    setPlayers([]);
-    setRoom('');
-    setPlayerCount(1);
-    setHp(100);
-    setScore(0);
-    setKills(0);
-  },[room,name,loadBoard]);
-
-  const connect = useCallback(async (roomCode:string) => {
-    Keyboard.dismiss();
-    setError('');
-    setConnecting(true);
-    const clean = roomCode.replace(/[^0-9A-Z]/gi,'').toUpperCase().slice(0,6);
-    if (clean.length !== 6) { setError('ROOM CODE MUST BE 6 CHARACTERS'); setConnecting(false); return; }
-    if (channelRef.current) await supabase.removeChannel(channelRef.current);
-    game.current = {x:arenaW*(0.25+Math.random()*0.5),y:arenaH*(0.25+Math.random()*0.5),hp:100,score:0,kills:0,lastShot:0,lastSync:0,lastDash:0,lastHit:0,bullets:[],nextBullet:0};
-    remoteRef.current = {};
-    const channel = supabase.channel('vanta-arena-'+clean,{config:{broadcast:{self:false},presence:{key:id}}});
-    channel
-      .on('broadcast',{event:'state'},({payload})=>{
-        if (!payload || payload.id === id) return;
-        const p:Player = {id:String(payload.id),name:String(payload.name||'PILOT').slice(0,16),x:clamp(Number(payload.x)||0,0,1)*arenaW,y:clamp(Number(payload.y)||0,0,1)*arenaH,hp:clamp(Number(payload.hp)||0,0,100),score:Number(payload.score)||0,color:String(payload.color||COLORS[0])};
-        remoteRef.current[p.id]=p;
-      })
-      .on('broadcast',{event:'hit'},({payload})=>{
-        if (payload?.target !== id) return;
-        const g=game.current; const hitAt=Date.now();
-        if(hitAt-g.lastHit>450){g.lastHit=hitAt;g.hp=Math.max(0,g.hp-22);setHp(g.hp);
-          if(g.hp<=0){g.hp=100;g.x=arenaW*(0.25+Math.random()*0.5);g.y=arenaH*(0.25+Math.random()*0.5);setHp(100);}}
-
-      })
-      .on('presence',{event:'sync'},()=>{
-        const state=channel.presenceState();
-        const onlineIds=new Set(Object.values(state).flatMap((items:any)=>items.map((entry:any)=>String(entry.id))));
-        Object.keys(remoteRef.current).forEach(rid=>{if(!onlineIds.has(rid)) delete remoteRef.current[rid];});
-        setPlayerCount(Object.keys(state).length);
-      })
-      .subscribe(async status=>{
-        if(status==='SUBSCRIBED'){
-          channelRef.current=channel;
-          await channel.track({id,name:name.trim().slice(0,16)||'ROOKIE',color:COLORS[parseInt(id.slice(0,2),36)%COLORS.length]});
-          setRoom(clean);
-          setConnecting(false);
-          setPlaying(true);
-        } else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'){
-          setError('CONNECTION FAILED. CHECK INTERNET AND TRY AGAIN.');
-          setConnecting(false);
-        }
-      });
-  },[id,name,arenaW,arenaH]);
-
-  useEffect(()=>{
-    if(!playing || !channelRef.current) return;
-    let raf=0;
-    let last=0;
-    let lastRender=0;
-    const tick=(now:number)=>{
-      const dt=Math.min(34,now-(last||now)); last=now;
-      const g=game.current;
-      const speed=0.22*dt;
-      const dx=(keys.current.right?1:0)-(keys.current.left?1:0);
-      const dy=(keys.current.down?1:0)-(keys.current.up?1:0);
-      const norm=Math.hypot(dx,dy)||1;
-      g.x=clamp(g.x+(dx/norm)*speed,16,bounds.w-16);
-      g.y=clamp(g.y+(dy/norm)*speed,16,bounds.h-16);
-      if(keys.current.fire && now-g.lastShot>310){
-        g.lastShot=now;
-        const targets=Object.values(remoteRef.current);
-        const target=targets.sort((a,b)=>Math.hypot(a.x-g.x,a.y-g.y)-Math.hypot(b.x-g.x,b.y-g.y))[0];
-        let vx=0,vy=-1;
-        if(target){const d=Math.hypot(target.x-g.x,target.y-g.y)||1;vx=(target.x-g.x)/d;vy=(target.y-g.y)/d;}
-        g.bullets.push({id:++g.nextBullet,x:g.x,y:g.y,vx:vx*0.55,vy:vy*0.55,life:850});
-      }
-      g.bullets=g.bullets.map(b=>({...b,x:b.x+b.vx*dt,y:b.y+b.vy*dt,life:b.life-dt})).filter(b=>b.life>0&&b.x>0&&b.x<bounds.w&&b.y>0&&b.y<bounds.h);
-      for(const b of g.bullets){
-        for(const p of Object.values(remoteRef.current)){
-          if(Math.hypot(p.x-b.x,p.y-b.y)<19){
-            g.score+=10;setScore(g.score);if(p.hp<=22){g.kills+=1;setKills(g.kills);}
-            channelRef.current?.send({type:'broadcast',event:'hit',payload:{target:p.id,from:id}});
-            b.life=0;break;
-          }
-        }
-      }
-      if(now-g.lastSync>85){
-        g.lastSync=now;
-        channelRef.current?.send({type:'broadcast',event:'state',payload:{id,name:name.trim().slice(0,16)||'ROOKIE',x:g.x/bounds.w,y:g.y/bounds.h,hp:g.hp,score:g.score,color:COLORS[parseInt(id.slice(0,2),36)%COLORS.length]}});
-        const state=channelRef.current?.presenceState()||{};
-        setPlayerCount(Math.max(1,Object.keys(state).length));
-      }
-      if(now-lastRender>33){lastRender=now;setPlayers(Object.values(remoteRef.current));setFrame(v=>v+1);}
-      raf=requestAnimationFrame(tick);
-    };
-    raf=requestAnimationFrame(tick);
-    return ()=>cancelAnimationFrame(raf);
-  },[playing,bounds,id,name]);
-
-  const dash=()=>{
-    const now=Date.now(); if(now-game.current.lastDash<1500)return;
-    game.current.lastDash=now;
-    const dx=(keys.current.right?1:0)-(keys.current.left?1:0);
-    const dy=(keys.current.down?1:0)-(keys.current.up?1:0);
-    const n=Math.hypot(dx,dy)||1;
-    game.current.x=clamp(game.current.x+(dx/n)*82,16,bounds.w-16);
-    game.current.y=clamp(game.current.y+(dy/n)*82,16,bounds.h-16);
-    setDashReady(false);setTimeout(()=>setDashReady(true),1500);
-    Haptics.selectionAsync().catch(()=>{});
-  };
-
-  const makeRoom=()=>connect(makeId().slice(0,6));
-  const joinRoom=()=>connect(code);
-  const control=(key:keyof typeof keys.current,active:boolean)=>{keys.current[key]=active;};
-  const localX=game.current.x||arenaW/2, localY=game.current.y||arenaH/2;
-
-  if (!playing) return (
-    <LinearGradient colors={['#080D19','#0A1020','#101027']} style={s.screen}>
-      <StatusBar hidden />
-      <View style={s.top}><View><Text style={s.kicker}>NEON COMBAT NETWORK</Text><Text style={s.logo}>VANTA<Text style={s.logoDot}>.</Text></Text><Text style={s.tagline}>RIFT RUNNERS // SEASON ZERO</Text></View><View style={s.online}><View style={s.dot}/><Text style={s.onlineText}>REALTIME ARENA</Text></View></View>
-      <View style={s.lobby}>
-        <View style={s.hero}><Text style={s.heroEyebrow}>ENTER THE RIFT</Text><Text style={s.heroTitle}>MOVE FAST.{ '\n' }HIT HARD.</Text><Text style={s.heroCopy}>A neon arena. No loadouts. Just movement, timing and skill.</Text></View>
-        <View style={s.form}>
-          <Text style={s.label}>CALLSIGN</Text>
-          <TextInput value={name} onChangeText={setName} maxLength={16} autoCapitalize="characters" placeholder="YOUR NAME" placeholderTextColor="#58677D" style={s.input}/>
-          <Pressable disabled={connecting} onPress={makeRoom} style={({pressed})=>[s.primary,pressed&&s.pressed,connecting&&s.disabled]}><LinearGradient colors={['#4EDFFB','#7D9CFF']} style={s.primaryFill}>{connecting?<ActivityIndicator color="#06101A"/>:<Text style={s.primaryText}>CREATE ARENA  ↗</Text>}</LinearGradient></Pressable>
-          <View style={s.joinRow}><TextInput value={code} onChangeText={v=>setCode(v.toUpperCase().replace(/[^0-9A-Z]/g,'').slice(0,6))} maxLength={6} autoCapitalize="characters" placeholder="ROOM CODE" placeholderTextColor="#58677D" style={[s.input,s.codeInput]}/><Pressable disabled={connecting||code.length!==6} onPress={joinRoom} style={[s.joinButton,(connecting||code.length!==6)&&s.disabled]}><Text style={s.joinText}>JOIN</Text></Pressable></View>
-          {!!error&&<Text style={s.error}>{error}</Text>}
-        </View>
-        <View style={s.board}>
-          <View style={s.boardHead}><Text style={s.boardTitle}>TOP PILOTS</Text><Pressable onPress={loadBoard}><Text style={s.refresh}>REFRESH ↻</Text></Pressable></View>
-          {leaderboard.length?leaderboard.slice(0,4).map((p,i)=><View key={i} style={s.rankRow}><Text style={s.rank}>0{i+1}</Text><Text style={s.rankName}>{p.callsign}</Text><Text style={s.rankScore}>{p.score} PTS</Text></View>):<Text style={s.empty}>No ranked runs yet. Make the first move.</Text>}
-        </View>
-      </View>
-      <View style={s.footer}><Text style={s.footerText}>VANTA ARENA ENGINE  •  2D REALTIME</Text><Text style={s.footerText}>ANDROID 7+</Text></View>
-    </LinearGradient>
-  );
-
-  return (
-    <LinearGradient colors={['#070A12','#0A1120']} style={s.screen}>
-      <StatusBar hidden />
-      <View style={s.gameTop}>
-        <View><Text style={s.gameBrand}>VANTA<Text style={s.logoDot}>.</Text></Text><Text style={s.roomLabel}>ROOM {room}</Text></View>
-        <View style={s.stat}><Text style={s.statValue}>{score}</Text><Text style={s.statLabel}>SCORE</Text></View>
-        <View style={s.stat}><Text style={s.statValue}>{kills}</Text><Text style={s.statLabel}>KILLS</Text></View>
-        <View style={s.stat}><Text style={s.statValue}>{playerCount}/8</Text><Text style={s.statLabel}>PILOTS</Text></View>
-        <Pressable onPress={leave} style={s.leave}><Text style={s.leaveText}>EXIT</Text></Pressable>
-      </View>
-      <View style={[s.arena,{width:arenaW,height:arenaH}]}>
-        <View style={s.gridLines}/>
-        <View style={[s.core,{left:arenaW/2-36,top:arenaH/2-36}]}/>
-        <View style={[s.coreRing,{left:arenaW/2-58,top:arenaH/2-58}]}/>
-        {players.map(p=><View key={p.id} style={[s.pilot,{left:p.x-11,top:p.y-11,backgroundColor:p.color,shadowColor:p.color}]}><Text style={s.pilotLabel}>{p.name.slice(0,8)}</Text></View>)}
-        {game.current.bullets.map(b=><View key={b.id} style={[s.bullet,{left:b.x-3,top:b.y-3}]}/>)}
-        <View style={[s.localPilot,{left:localX-12,top:localY-12}]}><View style={s.localCore}/><View style={s.localGlow}/><Text style={s.youLabel}>YOU</Text></View>
-        <View style={s.arenaHint}><Text style={s.arenaHintText}>PULSE CANNON  •  AUTO TARGET</Text></View>
-      </View>
-      <View style={s.controls}>
-        <View style={s.dpad}>
-          <Pressable onPressIn={()=>control('up',true)} onPressOut={()=>control('up',false)} style={[s.padButton,s.padUp]}><Text style={s.padText}>▲</Text></Pressable>
-          <Pressable onPressIn={()=>control('left',true)} onPressOut={()=>control('left',false)} style={[s.padButton,s.padLeft]}><Text style={s.padText}>◀</Text></Pressable>
-          <View style={s.padCenter}><View style={s.padCenterDot}/></View>
-          <Pressable onPressIn={()=>control('right',true)} onPressOut={()=>control('right',false)} style={[s.padButton,s.padRight]}><Text style={s.padText}>▶</Text></Pressable>
-          <Pressable onPressIn={()=>control('down',true)} onPressOut={()=>control('down',false)} style={[s.padButton,s.padDown]}><Text style={s.padText}>▼</Text></Pressable>
-        </View>
-        <View style={s.actionGroup}>
-          <Pressable onPressIn={()=>control('fire',true)} onPressOut={()=>control('fire',false)} style={s.fire}><Text style={s.fireIcon}>✦</Text><Text style={s.actionLabel}>FIRE</Text></Pressable>
-          <Pressable onPress={dash} style={[s.dash,!dashReady&&s.dashOff]}><Text style={s.dashIcon}>↗</Text><Text style={s.actionLabel}>DASH</Text></Pressable>
-        </View>
-      </View>
-      <View style={s.healthLine}><Text style={s.healthLabel}>HULL</Text><View style={s.healthTrack}><View style={[s.healthFill,{width:`${hp}%`}]}/></View><Text style={s.healthPct}>{hp}%</Text><Text style={s.netStatus}>● LIVE</Text></View>
-    </LinearGradient>
-  );
+const C={bg:'#080D17',panel:'#111B2B',panel2:'#172438',line:'#2A3C55',white:'#F4F7FF',muted:'#8B9BB1',cyan:'#57DDF2',lime:'#83E5B1',red:'#FF7188',gold:'#F2C56C',violet:'#B39BFF'};
+const Btn=({title,onPress,kind='primary',disabled=false}:any)=><Pressable disabled={disabled} onPress={onPress} style={({pressed})=>[s.btn,kind==='secondary'&&s.secondary,kind==='danger'&&s.danger,disabled&&{opacity:.35},pressed&&{opacity:.7}]}><Text style={[s.btnText,kind==='secondary'&&{color:C.white},kind==='danger'&&{color:C.red}]}>{title}</Text></Pressable>;
+export default function App(){
+ const {width,height}=useWindowDimensions();
+ const [screen,setScreen]=useState<'boot'|'lobby'|'game'>('boot');
+ const [name,setName]=useState('ROOKIE');
+ const [skin,setSkin]=useState(0);
+ const [game,setGame]=useState<Game|null>(null);
+ const [taskOpen,setTaskOpen]=useState(false);
+ const [taskStep,setTaskStep]=useState(0);
+ const [taskSeq,setTaskSeq]=useState<number[]>([]);
+ const [taskInput,setTaskInput]=useState<number[]>([]);
+ const [notice,setNotice]=useState('WELCOME ABOARD');
+ const move=useRef({x:0,y:0});
+ const gameRef=useRef<Game|null>(null);
+ useEffect(()=>{const t=setTimeout(()=>setScreen('lobby'),900);return()=>clearTimeout(t)},[]);
+ useEffect(()=>{gameRef.current=game},[game]);
+ useEffect(()=>{
+  if(screen!=='game'||!game||game.phase!=='playing')return;
+  const timer=setInterval(()=>{
+   const g=gameRef.current;if(!g||g.phase!=='playing')return;
+   let next=movePlayer(g,move.current.x,move.current.y,100);
+   next=simulateBots(next,.1);
+   setGame({...next});
+  },100);
+  return()=>clearInterval(timer);
+ },[screen,game?.phase]);
+ const start=()=>{const g=createGame(name,skin,5);setGame(g);setScreen('game');setNotice('A CREW MEMBER IS MISSING');Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(()=>{});};
+ const local=game?.players.find(p=>p.id==='you');
+ const task=game?nearestTask(game):undefined;
+ const nearTask=!!(local&&task&&Math.hypot(local.x-task.x,local.y-task.y)<78);
+ const nearestPlayer=game&&local?game.players.filter(p=>p.alive&&p.id!=='you').sort((a,b)=>Math.hypot(a.x-local.x,a.y-local.y)-Math.hypot(b.x-local.x,b.y-local.y))[0]:undefined;
+ const nearBody=!!(local&&nearestPlayer&&Math.hypot(local.x-nearestPlayer.x,local.y-nearestPlayer.y)<48);
+ const beginTask=()=>{if(!game||!task)return;const seq=Array.from({length:4},()=>Math.floor(Math.random()*4));setTaskSeq(seq);setTaskInput([]);setTaskStep(0);setTaskOpen(true);};
+ const tapTask=(n:number)=>{const next=[...taskInput,n];setTaskInput(next);if(next.length===taskSeq.length){if(next.every((v,i)=>v===taskSeq[i])){setGame(g=>g?doTask(g):g);setNotice('TASK COMPLETE');}else{setNotice('SEQUENCE FAILED — TRY AGAIN');}setTaskOpen(false);}};
+ const kill=()=>{if(!game||!local||!nearestPlayer||!nearBody||local.role!=='IMPOSTOR')return;const players=game.players.map(p=>p.id===nearestPlayer.id?{...p,alive:false}:p);setGame({...game,players,phase:'meeting',meetingReason:'BODY REPORTED',votes:{}});setNotice('BODY REPORTED');};
+ const meeting=()=>{if(!game)return;setGame(reportBody(game));};
+ const vote=(id:string)=>{if(!game)return;setGame(castVote(game,id));};
+ const reset=()=>{setGame(null);setTaskOpen(false);setScreen('lobby');setNotice('READY FOR THE NEXT SHIFT');};
+ if(screen==='boot')return <LinearGradient colors={['#080D17','#111D31','#090E1A']} style={s.center}><StatusBar hidden/><View style={s.logoMark}><View style={s.logoDot}/></View><Text style={s.logo}>VANTA</Text><Text style={s.sub}>ORBITAL DIVISION</Text><ActivityIndicator color={C.cyan} style={{marginTop:30}}/><Text style={s.bootText}>INITIALIZING SHIP SYSTEMS</Text></LinearGradient>;
+ if(screen==='lobby')return <LinearGradient colors={['#080D17','#101B2D','#090E1A']} style={s.screen}><StatusBar hidden/><View style={s.header}><View><Text style={s.eyebrow}>SOCIAL DEDUCTION // SEASON 01</Text><Text style={s.logo}>VANTA<Text style={{color:C.cyan}}>.</Text></Text><Text style={s.sub}>ORBITAL DIVISION</Text></View><View style={s.online}><View style={s.onlineDot}/><Text style={s.onlineText}>TRAINING MODE</Text></View></View><ScrollView contentContainerStyle={s.lobbyBody}><View style={s.hero}><Text style={s.heroTag}>THE SHIP IS NOT SAFE</Text><Text style={s.heroTitle}>Trust is your{"\n"}weakest system.</Text><Text style={s.copy}>Complete ship tasks. Find the infiltrator. Don't let suspicion become your last mistake.</Text><View style={s.heroStats}><View><Text style={s.statNum}>06</Text><Text style={s.statLabel}>CREW SLOTS</Text></View><View><Text style={s.statNum}>01</Text><Text style={s.statLabel}>INFILTRATOR</Text></View><View><Text style={s.statNum}>07</Text><Text style={s.statLabel}>SHIP ROOMS</Text></View></View></View><View style={s.lobbyCard}><Text style={s.section}>YOUR CREWMATE</Text><View style={s.preview}><View style={[s.avatar,{backgroundColor:COLORS[skin]}]}><View style={s.visor}/><View style={s.backpack}/></View><View style={{flex:1}}><Text style={s.playerName}>{name.toUpperCase()||'ROOKIE'}</Text><Text style={s.muted}>SUIT COLOR / {String(skin+1).padStart(2,'0')}</Text><TextInput value={name} onChangeText={setName} maxLength={14} placeholder="Enter callsign" placeholderTextColor="#62728A" style={s.input}/></View></View><Text style={[s.section,{marginTop:16}]}>SUIT COLOR</Text><View style={s.swatches}>{COLORS.map((c,i)=><Pressable key={c} onPress={()=>setSkin(i)} style={[s.swatch,{backgroundColor:c},skin===i&&s.swatchSelected]}/>)}</View><Btn title="START SOLO TRAINING  →" onPress={start}/><Text style={s.smallNote}>6 AI crew • 1 hidden infiltrator • Complete match loop</Text></View><View style={s.mapCard}><View><Text style={s.section}>AVAILABLE MAP</Text><Text style={s.mapName}>ORBITAL / RESEARCH DECK</Text><Text style={s.muted}>7 connected sectors • 6 task stations</Text></View><View style={s.mapPreview}><View style={s.mapCross}/><View style={s.mapRoom}/><View style={s.mapRoom2}/></View></View><Text style={s.disclaimer}>ONLINE ROOMS, FRIENDS AND ACCOUNT SIGN-IN ARE NOT ENABLED IN THIS BUILD.</Text></ScrollView></LinearGradient>;
+ if(!game)return null;
+ const isMeeting=game.phase==='meeting',isResults=game.phase==='results';
+ const mapScale=Math.min((width-24)/MAP_W,(height-176)/MAP_H);
+ return <LinearGradient colors={['#070D18','#0C1727']} style={s.screen}><StatusBar hidden/><View style={s.gameHeader}><View><Text style={s.gameBrand}>VANTA<Text style={{color:C.cyan}}>.</Text></Text><Text style={s.muted}>ORBITAL / RESEARCH DECK</Text></View><View style={s.headerRight}><Text style={s.phaseText}>{isMeeting?'EMERGENCY MEETING':isResults?'ROUND COMPLETE':'MISSION ACTIVE'}</Text><Text style={s.muted}>{game.players.filter(p=>p.alive).length} CREW ALIVE</Text></View><Pressable onPress={reset} style={s.exit}><Text style={s.exitText}>EXIT</Text></Pressable></View>
+ <View style={s.progressRow}><Text style={s.muted}>SHIP TASKS</Text><View style={s.progressTrack}><View style={[s.progressFill,{width:`${Math.min(100,game.completed/Math.max(1,game.total)*100)}%`}]}/></View><Text style={s.progressText}>{game.completed}/{game.total}</Text></View>
+ <View style={[s.mapWrap,{width:MAP_W*mapScale,height:MAP_H*mapScale}]}><View style={{width:MAP_W,height:MAP_H,transform:[{scale:mapScale}],position:'absolute',left:0,top:0,backgroundColor:'#0A1726'}}>
+ {ROOMS.map(r=><View key={r.id} style={[s.room,{left:r.x,top:r.y,width:r.w,height:r.h}]}><Text style={s.roomName}>{r.name}</Text></View>)}
+ <View style={[s.corridor,{left:240,top:75,width:420,height:34}]}/><View style={[s.corridor,{left:433,top:137,width:34,height:280}]}/><View style={[s.corridor,{left:240,top:248,width:420,height:34}]}/><View style={[s.corridor,{left:240,top:452,width:420,height:34}]}/>
+ {game.tasks.map(t=><View key={t.id} style={[s.taskPoint,{left:t.x-9,top:t.y-9,backgroundColor:t.done?C.lime:C.gold}]}><Text style={s.taskGlyph}>{t.done?'✓':'+'}</Text></View>)}
+ {game.players.filter(p=>p.alive).map(p=><View key={p.id} style={[s.mapPlayer,{left:p.x-14,top:p.y-17,backgroundColor:p.color,borderColor:p.id==='you'?C.white:'#32475F'}]}><View style={s.playerVisor}/><View style={s.playerPack}/><Text style={s.mapPlayerName}>{p.id==='you'?'YOU':p.name}</Text></View>)}
+ </View></View>
+ <View style={s.hudBottom}><View style={s.leftControls}><View style={s.dpadRow}><Pad label="▲" onDown={()=>move.current.y=-1} onUp={()=>move.current.y=0}/></View><View style={s.dpadRow}><Pad label="◀" onDown={()=>move.current.x=-1} onUp={()=>move.current.x=0}/><View style={s.dpadCenter}/><Pad label="▶" onDown={()=>move.current.x=1} onUp={()=>move.current.x=0}/></View><View style={s.dpadRow}><Pad label="▼" onDown={()=>move.current.y=1} onUp={()=>move.current.y=0}/></View></View><View style={s.actionButtons}>{local?.role==='CREWMATE'?<Btn title={nearTask?'DO TASK':'TASK'} onPress={beginTask} disabled={!nearTask||!local?.alive}/>:<Btn title={nearBody?'ELIMINATE':'SABOTAGE'} kind="danger" onPress={kill} disabled={!nearBody||!local?.alive}/>}<Btn title="REPORT" kind="secondary" onPress={meeting} disabled={!local?.alive||isMeeting||isResults}/><Text style={s.roleTag}>{local?.role==='IMPOSTOR'?'INFILTRATOR':'CREWMATE'} • {local?.alive?'ALIVE':'ELIMINATED'}</Text></View></View>
+ {isMeeting&&<View style={s.overlay}><View style={s.modal}><Text style={s.modalEyebrow}>EMERGENCY PROTOCOL</Text><Text style={s.modalTitle}>{game.meetingReason}</Text><Text style={s.muted}>Who do you suspect? Choose one player to eject.</Text><ScrollView style={{maxHeight:220}}>{game.players.filter(p=>p.alive&&p.id!=='you').map(p=><Pressable key={p.id} onPress={()=>vote(p.id)} style={s.voteRow}><View style={[s.voteAvatar,{backgroundColor:p.color}]}/><Text style={s.voteName}>{p.name}</Text><Text style={s.voteArrow}>VOTE →</Text></Pressable>)}</ScrollView><Btn title="SKIP VOTE" kind="secondary" onPress={()=>vote('')}/></View></View>}
+ {isResults&&<View style={s.overlay}><View style={s.modal}><Text style={s.modalEyebrow}>MISSION DEBRIEF</Text><Text style={[s.modalTitle,{color:game.result.includes('CREW')?C.lime:C.red}]}>{game.result}</Text><Text style={s.muted}>Your role: {local?.role}. Tasks completed: {game.completed}.</Text><View style={s.resultList}>{game.players.map(p=><View key={p.id} style={s.resultRow}><View style={[s.voteAvatar,{backgroundColor:p.color}]}/><Text style={s.voteName}>{p.name}{p.id==='you'?' (YOU)':''}</Text><Text style={[s.resultRole,{color:p.role==='IMPOSTOR'?C.red:C.lime}]}>{p.role}</Text></View>)}</View><Btn title="RETURN TO LOBBY" onPress={reset}/></View></View>}
+ {taskOpen&&<View style={s.overlay}><View style={s.modal}><Text style={s.modalEyebrow}>SHIP SYSTEMS / TASK</Text><Text style={s.modalTitle}>{task?.label||'SYSTEM CALIBRATION'}</Text><Text style={s.muted}>Repeat the four-step signal sequence.</Text><View style={s.sequence}>{taskSeq.map((n,i)=><View key={i} style={[s.seqDot,{backgroundColor:taskInput.length>i?COLORS[n]:'#26364D'}]}/>)}</View><View style={s.taskPad}>{[0,1,2,3].map(n=><Pressable key={n} onPress={()=>tapTask(n)} style={[s.taskKey,{backgroundColor:COLORS[n]}]}><Text style={s.taskKeyText}>{['A','B','C','D'][n]}</Text></Pressable>)}</View><Btn title="CANCEL" kind="secondary" onPress={()=>setTaskOpen(false)}/></View></View>}
+ </LinearGradient>;
 }
-
+function Pad({label,onDown,onUp}:any){return <Pressable onPressIn={onDown} onPressOut={onUp} style={s.pad}><Text style={s.padLabel}>{label}</Text></Pressable>}
 const s=StyleSheet.create({
-  screen:{flex:1,paddingHorizontal:14,paddingTop:8,paddingBottom:6},
-  top:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:8},
-  kicker:{color:C.cyan,fontSize:8,fontWeight:'900',letterSpacing:2.4},logo:{color:C.white,fontSize:34,fontWeight:'900',letterSpacing:5,lineHeight:38},logoDot:{color:C.cyan},tagline:{color:C.muted,fontSize:8,letterSpacing:2,fontWeight:'800'},
-  online:{flexDirection:'row',alignItems:'center',gap:7,borderWidth:1,borderColor:'#254452',paddingHorizontal:10,paddingVertical:7,borderRadius:20},dot:{width:6,height:6,borderRadius:3,backgroundColor:C.green},onlineText:{color:C.green,fontSize:8,fontWeight:'900',letterSpacing:1.2},
-  lobby:{flex:1,flexDirection:'row',gap:14,minHeight:0},hero:{flex:1,justifyContent:'center',paddingHorizontal:10},heroEyebrow:{color:C.violet,fontSize:10,fontWeight:'900',letterSpacing:3,marginBottom:10},heroTitle:{color:C.white,fontSize:36,fontWeight:'900',lineHeight:37,letterSpacing:1},heroCopy:{color:C.muted,fontSize:11,lineHeight:17,marginTop:10,maxWidth:240},
-  form:{width:'35%',minWidth:190,justifyContent:'center',backgroundColor:'#111A2A',borderColor:C.line,borderWidth:1,borderRadius:15,padding:13},label:{color:C.muted,fontSize:8,fontWeight:'900',letterSpacing:1.8,marginBottom:6},input:{height:40,borderRadius:8,borderWidth:1,borderColor:C.line,backgroundColor:'#0A1220',color:C.white,paddingHorizontal:11,fontSize:12,fontWeight:'800',letterSpacing:1},primary:{marginTop:9,borderRadius:9,overflow:'hidden'},primaryFill:{height:42,alignItems:'center',justifyContent:'center'},primaryText:{color:'#06121B',fontSize:11,fontWeight:'900',letterSpacing:1.2},pressed:{opacity:.75},disabled:{opacity:.45},joinRow:{flexDirection:'row',gap:7,marginTop:8},codeInput:{flex:1,minWidth:0},joinButton:{height:40,paddingHorizontal:17,justifyContent:'center',alignItems:'center',backgroundColor:'#202C40',borderRadius:8,borderWidth:1,borderColor:'#3A4D68'},joinText:{color:C.white,fontSize:10,fontWeight:'900',letterSpacing:1.2},error:{color:C.red,fontSize:9,marginTop:7,fontWeight:'800'},
-  board:{width:'24%',minWidth:140,justifyContent:'center',backgroundColor:'#0D1421',borderColor:C.line,borderWidth:1,borderRadius:15,padding:12},boardHead:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:10},boardTitle:{color:C.white,fontSize:9,fontWeight:'900',letterSpacing:1.4},refresh:{color:C.cyan,fontSize:8,fontWeight:'900'},rankRow:{flexDirection:'row',alignItems:'center',paddingVertical:7,borderTopWidth:1,borderTopColor:'#1B2A3D'},rank:{color:C.violet,fontSize:9,fontWeight:'900',width:22},rankName:{color:C.white,fontSize:10,fontWeight:'800',flex:1},rankScore:{color:C.cyan,fontSize:9,fontWeight:'900'},empty:{color:C.muted,fontSize:10,lineHeight:15},
-  footer:{height:17,flexDirection:'row',justifyContent:'space-between',alignItems:'flex-end'},footerText:{color:'#52627A',fontSize:7,fontWeight:'900',letterSpacing:1.2},
-  gameTop:{height:44,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},gameBrand:{color:C.white,fontSize:20,fontWeight:'900',letterSpacing:3},roomLabel:{color:C.muted,fontSize:7,letterSpacing:1.4,fontWeight:'800'},stat:{alignItems:'center',minWidth:38},statValue:{color:C.white,fontSize:15,fontWeight:'900'},statLabel:{color:C.muted,fontSize:7,letterSpacing:1,fontWeight:'800'},leave:{paddingHorizontal:13,paddingVertical:8,borderRadius:8,borderWidth:1,borderColor:'#633347'},leaveText:{color:C.pink,fontSize:9,fontWeight:'900',letterSpacing:1},
-  arena:{alignSelf:'center',borderRadius:13,overflow:'hidden',borderWidth:1,borderColor:'#2B4760',backgroundColor:'#0A1321'},gridLines:{...StyleSheet.absoluteFillObject,opacity:.5,backgroundColor:'transparent',borderWidth:1,borderColor:'#162A40'},core:{position:'absolute',width:72,height:72,borderRadius:36,borderWidth:1,borderColor:'#35617B',backgroundColor:'#11263A',opacity:.7},coreRing:{position:'absolute',width:116,height:116,borderRadius:58,borderWidth:1,borderColor:'#1E3D55'},pilot:{position:'absolute',width:22,height:22,borderRadius:11,borderWidth:2,borderColor:'#E7F8FF',alignItems:'center',justifyContent:'center',shadowOpacity:.8,shadowRadius:9,elevation:5},pilotLabel:{position:'absolute',top:23,color:C.white,fontSize:7,fontWeight:'900',backgroundColor:'#07101E',paddingHorizontal:4,borderRadius:3,overflow:'hidden'},bullet:{position:'absolute',width:6,height:6,borderRadius:3,backgroundColor:C.cyan,shadowColor:C.cyan,shadowOpacity:1,shadowRadius:7,elevation:4},localPilot:{position:'absolute',width:24,height:24,borderRadius:12,backgroundColor:C.cyan,borderWidth:2,borderColor:'#E9FDFF',alignItems:'center',justifyContent:'center',shadowColor:C.cyan,shadowOpacity:1,shadowRadius:13,elevation:8},localCore:{width:6,height:6,borderRadius:3,backgroundColor:'#06202B'},localGlow:{position:'absolute',width:34,height:34,borderRadius:17,borderWidth:1,borderColor:'#6DEEFF',opacity:.5},youLabel:{position:'absolute',top:25,color:C.cyan,fontSize:7,fontWeight:'900',letterSpacing:1},arenaHint:{position:'absolute',bottom:7,left:9},arenaHintText:{color:'#617D98',fontSize:7,fontWeight:'900',letterSpacing:1.3},
-  controls:{flex:1,minHeight:75,flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:8},dpad:{width:126,height:88,position:'relative'},padButton:{position:'absolute',width:38,height:28,backgroundColor:'#17263A',borderRadius:7,borderWidth:1,borderColor:'#30465F',alignItems:'center',justifyContent:'center'},padUp:{left:44,top:0},padDown:{left:44,bottom:0},padLeft:{left:2,top:30},padRight:{right:2,top:30},padText:{color:'#A9C4DA',fontSize:13,fontWeight:'900'},padCenter:{position:'absolute',left:45,top:31,width:36,height:26,alignItems:'center',justifyContent:'center'},padCenterDot:{width:8,height:8,borderRadius:4,backgroundColor:'#304B68'},
-  actionGroup:{flexDirection:'row',alignItems:'center',gap:12},fire:{width:66,height:66,borderRadius:33,backgroundColor:'#17364A',borderWidth:2,borderColor:C.cyan,alignItems:'center',justifyContent:'center',shadowColor:C.cyan,shadowOpacity:.4,shadowRadius:9},fireIcon:{color:C.cyan,fontSize:24,lineHeight:27},dash:{width:54,height:54,borderRadius:27,backgroundColor:'#2A2148',borderWidth:1,borderColor:C.violet,alignItems:'center',justifyContent:'center'},dashOff:{opacity:.35},dashIcon:{color:'#C7B9FF',fontSize:19,lineHeight:21},actionLabel:{color:C.white,fontSize:7,fontWeight:'900',letterSpacing:1},
-  healthLine:{height:19,flexDirection:'row',alignItems:'center',gap:8},healthLabel:{color:C.muted,fontSize:7,fontWeight:'900',letterSpacing:1},healthTrack:{height:5,flex:1,backgroundColor:'#202B3C',borderRadius:4,overflow:'hidden'},healthFill:{height:5,backgroundColor:C.green,borderRadius:4},healthPct:{color:C.green,fontSize:8,fontWeight:'900',width:25},netStatus:{color:C.green,fontSize:8,fontWeight:'900',letterSpacing:1}
+ screen:{flex:1,paddingHorizontal:12,paddingTop:10,paddingBottom:8},center:{flex:1,alignItems:'center',justifyContent:'center'},logoMark:{width:36,height:36,borderRadius:12,borderWidth:2,borderColor:C.cyan,transform:[{rotate:'45deg'}],alignItems:'center',justifyContent:'center'},logoDot:{width:12,height:12,borderRadius:6,backgroundColor:C.cyan},logo:{color:C.white,fontSize:38,fontWeight:'900',letterSpacing:7,marginTop:18},sub:{color:C.muted,fontSize:9,fontWeight:'900',letterSpacing:3,marginTop:5},bootText:{color:C.cyan,fontSize:8,letterSpacing:2,marginTop:12,fontWeight:'900'},
+ header:{height:70,flexDirection:'row',justifyContent:'space-between',alignItems:'center'},eyebrow:{color:C.cyan,fontSize:8,fontWeight:'900',letterSpacing:2},online:{flexDirection:'row',alignItems:'center',gap:7,padding:9,borderRadius:20,borderWidth:1,borderColor:'#345448'},onlineDot:{width:6,height:6,borderRadius:3,backgroundColor:C.lime},onlineText:{color:C.lime,fontSize:8,fontWeight:'900',letterSpacing:1},lobbyBody:{flexDirection:'row',gap:12,alignItems:'stretch',paddingVertical:10,flexGrow:1},hero:{flex:1,justifyContent:'center',paddingHorizontal:12},heroTag:{color:C.violet,fontSize:9,fontWeight:'900',letterSpacing:2},heroTitle:{color:C.white,fontSize:32,fontWeight:'900',lineHeight:35,marginTop:12},copy:{color:C.muted,fontSize:11,lineHeight:17,maxWidth:280,marginTop:10},heroStats:{flexDirection:'row',gap:22,marginTop:30},statNum:{color:C.cyan,fontSize:23,fontWeight:'900'},statLabel:{color:C.muted,fontSize:7,fontWeight:'900',letterSpacing:1},lobbyCard:{width:'36%',backgroundColor:C.panel,borderRadius:16,borderWidth:1,borderColor:C.line,padding:14,justifyContent:'center'},section:{color:C.muted,fontSize:8,fontWeight:'900',letterSpacing:1.6},preview:{flexDirection:'row',alignItems:'center',gap:14,marginTop:10},avatar:{width:54,height:58,borderRadius:21,borderWidth:2,borderColor:'#E9F4FF',alignItems:'center',justifyContent:'center'},visor:{width:32,height:15,borderRadius:9,backgroundColor:'#D9F4FA',borderWidth:2,borderColor:'#527A8B'},backpack:{position:'absolute',left:-5,top:19,width:11,height:24,borderRadius:5,backgroundColor:'#43556A',zIndex:-1},playerName:{color:C.white,fontSize:13,fontWeight:'900',letterSpacing:1},muted:{color:C.muted,fontSize:8,fontWeight:'700',letterSpacing:.7,marginTop:4},input:{height:34,borderRadius:7,marginTop:7,backgroundColor:'#091321',borderWidth:1,borderColor:C.line,paddingHorizontal:9,color:C.white,fontSize:11},swatches:{flexDirection:'row',gap:8,marginVertical:11,flexWrap:'wrap'},swatch:{width:22,height:22,borderRadius:11,borderWidth:2,borderColor:'transparent'},swatchSelected:{borderColor:C.white,transform:[{scale:1.2}]},btn:{height:43,borderRadius:9,backgroundColor:C.cyan,alignItems:'center',justifyContent:'center',marginTop:8,paddingHorizontal:12},secondary:{backgroundColor:'#202F44',borderWidth:1,borderColor:'#425672'},danger:{backgroundColor:'#3B202D',borderWidth:1,borderColor:'#754253'},btnText:{color:'#071521',fontSize:10,fontWeight:'900',letterSpacing:1},smallNote:{color:C.muted,fontSize:7,textAlign:'center',marginTop:7},mapCard:{width:'22%',backgroundColor:'#111C2B',borderRadius:15,borderWidth:1,borderColor:C.line,padding:12,justifyContent:'space-between'},mapName:{color:C.white,fontSize:12,fontWeight:'900',marginTop:8},mapPreview:{height:110,backgroundColor:'#0A1421',borderRadius:10,marginTop:10,overflow:'hidden',justifyContent:'center',alignItems:'center'},mapCross:{position:'absolute',width:120,height:12,backgroundColor:'#1C3448'},mapRoom:{position:'absolute',width:46,height:38,borderWidth:2,borderColor:'#49617A',backgroundColor:'#152A3D'},mapRoom2:{position:'absolute',width:46,height:38,borderWidth:2,borderColor:'#49617A',backgroundColor:'#152A3D',left:18,top:14},disclaimer:{position:'absolute',bottom:3,left:0,right:0,textAlign:'center',color:'#718198',fontSize:7,letterSpacing:.8},
+ gameHeader:{height:48,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},gameBrand:{color:C.white,fontSize:20,fontWeight:'900',letterSpacing:3},headerRight:{alignItems:'center'},phaseText:{color:C.lime,fontSize:8,fontWeight:'900',letterSpacing:1},exit:{borderWidth:1,borderColor:'#60404E',borderRadius:7,paddingHorizontal:12,paddingVertical:8},exitText:{color:C.red,fontSize:9,fontWeight:'900'},progressRow:{height:24,flexDirection:'row',alignItems:'center',gap:9},progressTrack:{height:6,flex:1,backgroundColor:'#1C2C40',borderRadius:5,overflow:'hidden'},progressFill:{height:6,backgroundColor:C.lime},progressText:{color:C.lime,fontSize:9,fontWeight:'900',width:42},mapWrap:{alignSelf:'center',overflow:'hidden',borderWidth:1,borderColor:'#344C65',borderRadius:13,backgroundColor:'#0A1726'},room:{position:'absolute',borderRadius:13,backgroundColor:'#13283A',borderWidth:3,borderColor:'#29465D',alignItems:'center',justifyContent:'center'},roomName:{color:'#68849C',fontSize:15,fontWeight:'900',letterSpacing:2},corridor:{position:'absolute',backgroundColor:'#13283A',borderWidth:2,borderColor:'#29465D',borderRadius:9},taskPoint:{position:'absolute',width:18,height:18,borderRadius:5,alignItems:'center',justifyContent:'center',borderWidth:2,borderColor:'#EAF5FF'},taskGlyph:{color:'#102033',fontSize:12,fontWeight:'900'},mapPlayer:{position:'absolute',width:28,height:34,borderRadius:12,borderWidth:2,alignItems:'center',justifyContent:'center'},playerVisor:{width:18,height:9,borderRadius:7,backgroundColor:'#DFF8FF',borderWidth:1,borderColor:'#66899A'},playerPack:{position:'absolute',left:-5,width:8,height:16,borderRadius:4,backgroundColor:'#52657A',zIndex:-1},mapPlayerName:{position:'absolute',top:34,color:C.white,fontSize:9,fontWeight:'900',textShadowColor:'#000',textShadowRadius:4},hudBottom:{flex:1,flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:14},leftControls:{width:140,alignItems:'center'},dpadRow:{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8,height:37},pad:{width:42,height:34,borderRadius:8,backgroundColor:'#1B2A3D',borderWidth:1,borderColor:'#405570',alignItems:'center',justifyContent:'center'},padLabel:{color:'#D5E4F2',fontSize:15,fontWeight:'900'},dpadCenter:{width:42,height:34},actionButtons:{alignItems:'flex-end',gap:2},roleTag:{color:C.gold,fontSize:8,fontWeight:'900',letterSpacing:1,marginTop:5},overlay:{...StyleSheet.absoluteFillObject,backgroundColor:'#030812DD',alignItems:'center',justifyContent:'center',padding:16},modal:{width:'56%',maxWidth:480,backgroundColor:'#111D2D',borderWidth:1,borderColor:'#415A75',borderRadius:17,padding:18},modalEyebrow:{color:C.cyan,fontSize:8,fontWeight:'900',letterSpacing:2},modalTitle:{color:C.white,fontSize:22,fontWeight:'900',marginTop:7,marginBottom:8},voteRow:{height:47,flexDirection:'row',alignItems:'center',borderBottomWidth:1,borderColor:'#2B3B50',gap:10},voteAvatar:{width:25,height:25,borderRadius:10,borderWidth:1,borderColor:'#EAF4FF'},voteName:{color:C.white,fontSize:11,fontWeight:'900',flex:1},voteArrow:{color:C.cyan,fontSize:8,fontWeight:'900'},resultList:{marginVertical:12},resultRow:{height:31,flexDirection:'row',alignItems:'center',gap:8},resultRole:{fontSize:8,fontWeight:'900',width:90,textAlign:'right'},sequence:{flexDirection:'row',gap:12,justifyContent:'center',marginVertical:18},seqDot:{width:19,height:19,borderRadius:10},taskPad:{flexDirection:'row',justifyContent:'center',gap:10,marginBottom:10},taskKey:{width:54,height:54,borderRadius:13,alignItems:'center',justifyContent:'center'},taskKeyText:{color:'#0B1624',fontWeight:'900',fontSize:17}
 });
