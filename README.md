@@ -1,25 +1,18 @@
-# ORANGE Android
+# VANTA: Rift Runners
 
-ORANGE is an Android-first messaging app built with Expo React Native and Supabase.
+VANTA is a lightweight, landscape 2D neon arena shooter built with Expo React Native. It targets Android 7.0+ and packages both ARMv7 and ARM64.
 
-## Features
-- Email/password sign-up and sign-in, unique usernames, editable profiles and avatar frames.
-- Private one-to-one chats and group chats with persistent Supabase storage and realtime incoming messages.
-- Sticker messages, photo sharing, voice notes, 24-hour Instants/Stories, and 24-hour Notes.
-- Smart Lite mode reduces animation and media upload quality for lower-end Android devices.
-- Dark premium interface with orange accents.
-
-## Android support
-- Minimum Android API: 24 (Android 7.0).
-- APK includes ARMv7 (armeabi-v7a) and ARM64 (arm64-v8a).
-- Build uses Expo SDK 54 / React Native 0.81.
+## Game
+- Top-down arena movement, pulse cannon auto-targeting, dash cooldown and hull/score tracking.
+- Room-code multiplayer over Supabase Realtime broadcast and presence (up to 8 pilots per room).
+- Persistent public leaderboard in Supabase Postgres.
+- Designed for low-memory Android phones: no 3D engine, no heavy texture packs, lightweight vector-style rendering.
 
 ## Build
-GitHub Actions builds a release APK on pushes to main and manual dispatch. Open **Actions → ORANGE Android APK**, then download the ORANGE-Android-APK artifact.
-The APK is a sideloadable CI build. For Google Play publication, configure a persistent release signing key and Play Console credentials.
+GitHub Actions builds a release APK on every push to main and on manual dispatch. Open Actions → VANTA Android APK and download the VANTA-Android-APK artifact.
 
 ## Backend
-The app uses the existing ORANGE Supabase project in ap-south-1. The publishable key is intentionally client-safe; database access is protected by RLS. Never put a Supabase secret/service-role key in the app.
+Supabase project: VANTA Arena (Mumbai / ap-south-1). The app contains only the publishable key. Never place a Supabase secret or service-role key in the Android client.
 
-## Notes
-Stories and Notes expire after 24 hours in app queries. A scheduled cleanup job can be added later to physically purge expired media and rows. Play Protect and real-device compatibility must be verified on actual devices; a successful build alone is not a Play Protect certification.
+## Compatibility
+Minimum Android API 24 (Android 7.0). APK must include armeabi-v7a and arm64-v8a. Real-device multiplayer/load testing remains required before claiming a bug-free production release or a guaranteed concurrent-player capacity.

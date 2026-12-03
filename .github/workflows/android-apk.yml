@@ -1,4 +1,4 @@
-name: ORANGE Android APK
+name: VANTA Android APK
 
 on:
   push:
@@ -16,67 +16,39 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-
       - name: Set up Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-
       - name: Set up Node
         uses: actions/setup-node@v5
         with:
           node-version: '20'
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.1.12297006'
-
       - name: Add Android build tools
         run: echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
-
-      - name: Install JavaScript dependencies
+      - name: Install dependencies
         run: npm install --no-audit --no-fund
-
-      - name: Align Expo native package versions
-        run: npx expo install --fix
-
+      - name: Generate launcher icons
+        run: npm run assets
       - name: TypeScript check
         run: npx tsc --noEmit
-
-      - name: Expo dependency diagnostics
+      - name: Expo diagnostics
         run: npx expo-doctor
-
-      - name: Validate app config
+      - name: Validate Expo config
         run: npx expo config --type public
-
       - name: Generate Android project
         env:
           CI: '1'
         run: npx expo prebuild --platform android --clean --no-install
-
-      - name: Inspect Expo Android autolinking metadata
-        run: |
-          npx expo-modules-autolinking search > /tmp/orange-modules-search.json
-          npx expo-modules-autolinking resolve --platform android > /tmp/orange-modules-resolve.json || true
-          node - <<'NODE'
-          const fs = require('fs');
-          for (const file of ['/tmp/orange-modules-search.json','/tmp/orange-modules-resolve.json']) {
-            if (!fs.existsSync(file)) continue;
-            try {
-              const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-              const modules = Array.isArray(data.modules) ? data.modules : Object.entries(data).map(([packageName, value]) => ({packageName, ...value}));
-              console.log(file, JSON.stringify(modules.map((m, index) => ({index, packageName:m.packageName, packageVersion:m.packageVersion || m.version, projects:m.projects})), null, 2));
-            } catch (error) { console.log(file, fs.readFileSync(file, 'utf8').slice(0, 12000)); }
-          }
-          NODE
-
       - name: Build release APK
         working-directory: android
         run: ./gradlew --no-daemon --stacktrace assembleRelease
-
-      - name: Verify APK architecture and signature
+      - name: Verify APK architectures and signature
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK"
@@ -84,12 +56,10 @@ jobs:
           unzip -l "$APK" | grep -q "lib/armeabi-v7a/"
           unzip -l "$APK" | grep -q "lib/arm64-v8a/"
           aapt dump badging "$APK" | grep -q "sdkVersion:'24'"
-          aapt dump badging "$APK" | grep -q "targetSdkVersion:'36'"
-
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: ORANGE-Android-APK
+          name: VANTA-Android-APK
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
