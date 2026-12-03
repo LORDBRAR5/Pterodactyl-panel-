@@ -2,7 +2,7 @@ name: VANTA Android
 on:
   push:
     branches: [vanta-social-deduction-rebuild]
-  workflow_dispatch:
+  pull_request:\n    branches: [main]\n  workflow_dispatch:
 permissions:
   contents: read
   actions: read
