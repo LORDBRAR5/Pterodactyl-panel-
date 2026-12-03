@@ -221,7 +221,7 @@ export default function App() {
           <Pressable onPress={dash} style={[s.dash,!dashReady&&s.dashOff]}><Text style={s.dashIcon}>↗</Text><Text style={s.actionLabel}>DASH</Text></Pressable>
         </View>
       </View>
-      <View style={s.healthLine}><Text style={s.healthLabel}>HULL</Text><View style={s.healthTrack}><View style={[s.healthFill,{width:hp+'%'}]}/></View><Text style={s.healthPct}>{hp}%</Text><Text style={s.netStatus}>● LIVE</Text></View>
+      <View style={s.healthLine}><Text style={s.healthLabel}>HULL</Text><View style={s.healthTrack}><View style={[s.healthFill,{width:`${hp}%`}]}/></View><Text style={s.healthPct}>{hp}%</Text><Text style={s.netStatus}>● LIVE</Text></View>
     </LinearGradient>
   );
 }
