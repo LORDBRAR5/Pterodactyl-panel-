@@ -1,6 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {StatusBar,View,Text,Pressable,TextInput,StyleSheet,ScrollView} from 'react-native';
-import {LinearGradient} from 'expo-linear-gradient';\nimport AuthScreen from '../auth/AuthScreen';
+import {LinearGradient} from 'expo-linear-gradient';
+import AuthScreen from '../auth/AuthScreen';
 import {createGame,movePlayer,simulateBots,nearestTask,doTask,reportBody,castVote,ROOMS,COLORS,MAP_W,MAP_H,Game} from './engine';
 const C={bg:'#080D18',panel:'#111C2B',line:'#26394E',white:'#F4F7FC',muted:'#91A1B6',cyan:'#5BE4F2',coral:'#FF806E',green:'#79E0AE',gold:'#F3C66B'};
 type Keys={up:boolean,down:boolean,left:boolean,right:boolean};
